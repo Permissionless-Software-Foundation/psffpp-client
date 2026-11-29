@@ -44,7 +44,10 @@ class FilesController {
     this.tusServer = new Server({
       path: '/files',
       datastore: new FileStore({ directory: filePath }),
-      respectForwardedHeaders: true
+      respectForwardedHeaders: true,
+      // Strip private key material from the tus metadata before it is
+      // written to disk.
+      onUploadCreate: this.onUploadCreate
     })
 
     this.tusServer.on(EVENTS.POST_FINISH, this.tusEventHandler)
@@ -53,6 +56,8 @@ class FilesController {
     this.addFile = this.addFile.bind(this)
     this.fileStatus = this.fileStatus.bind(this)
     this.tusEventHandler = this.tusEventHandler.bind(this)
+    this.onUploadCreate = this.onUploadCreate.bind(this)
+    this.scrubWifFromMetadata = this.scrubWifFromMetadata.bind(this)
 
     _this = this
   }
@@ -66,6 +71,46 @@ class FilesController {
     return this.tusServer.handle(ctx.req, ctx.res)
   }
 
+  // Invoked by the tus server before an upload is created, and before its
+  // metadata is persisted. Uploader-supplied WIFs are discarded here so that
+  // private key material never reaches the tus file-store JSON metadata.
+  async onUploadCreate (req, res, upload) {
+    if (upload && upload.metadata && Object.prototype.hasOwnProperty.call(upload.metadata, 'wif')) {
+      console.warn('Discarding "wif" from the tus Upload-Metadata header. WIFs are not accepted.')
+      delete upload.metadata.wif
+    }
+
+    return res
+  }
+
+  // Remove a 'wif' key from the tus metadata JSON file of a completed upload.
+  // This is defense in depth: the onUploadCreate() hook prevents new WIFs from
+  // being written, but an older version of this service persisted them.
+  // Returns true if a WIF was removed.
+  scrubWifFromMetadata (fileName) {
+    const filePath = `${__dirname}../../../../files`
+    const metaPath = `${filePath}/${fileName}.json`
+
+    try {
+      if (!this.fs.existsSync(metaPath)) return false
+
+      const meta = JSON.parse(this.fs.readFileSync(metaPath, 'utf8'))
+      if (!meta || !meta.metadata || !Object.prototype.hasOwnProperty.call(meta.metadata, 'wif')) {
+        return false
+      }
+
+      delete meta.metadata.wif
+      this.fs.writeFileSync(metaPath, JSON.stringify(meta, null, 2))
+      console.warn(`Removed a WIF from the tus metadata file ${fileName}.json`)
+
+      return true
+    } catch (err) {
+      // Never fail an upload because of a scrub error, but make it loud.
+      console.error('Error in controller.js/scrubWifFromMetadata(): ', err)
+      return false
+    }
+  }
+
   async tusEventHandler (req, res, upload) {
     try {
       // console.log('req: ', req)
@@ -76,7 +121,9 @@ class FilesController {
       // console.log('event: ', event)
       const fileName = upload.id
 
-      const wif = upload.metadata.wif
+      // Defense in depth: drop any WIF that an older version of this service
+      // may have written into the tus metadata JSON for this upload.
+      _this.scrubWifFromMetadata(fileName)
 
       // Generate a safe filename based on the files original filename
       // let desiredFileName = metad.filename.decoded
@@ -101,8 +148,7 @@ class FilesController {
         desiredFileName,
         // sn: metad.sn.decoded,
         sn: upload.metadata.sn,
-        fileSizeInMegabytes,
-        wif
+        fileSizeInMegabytes
       }
       await _this.filePairMgmnt.addFile(fileObj)
 

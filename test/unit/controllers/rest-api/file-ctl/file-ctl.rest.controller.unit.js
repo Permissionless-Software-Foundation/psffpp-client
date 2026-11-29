@@ -5,6 +5,7 @@
 // Public npm libraries
 import { assert } from 'chai'
 import sinon from 'sinon'
+import * as url from 'url'
 
 // Local libraries
 import FileController from '../../../../../src/controllers/rest-api/file-ctl/controller.js'
@@ -12,6 +13,10 @@ import adapters from '../../../mocks/adapters/index.js'
 import UseCasesMock from '../../../mocks/use-cases/index.js'
 
 import { context as mockContext } from '../../../mocks/ctx-mock.js'
+
+const __dirname = url.fileURLToPath(new URL('.', import.meta.url))
+const filesDir = `${__dirname}../../../../../files`
+
 let uut
 let sandbox
 let ctx
@@ -107,10 +112,65 @@ describe('#IPFS REST API', () => {
       assert.property(ctx.body, 'success')
       assert.equal(ctx.body.success, true)
     })
+
+    it('should never return a wif, even for a legacy file pair', async () => {
+      // Simulate a file pair created by an older version of this service, which
+      // stored the uploader-supplied WIF.
+      uut.filePairMgmnt.allPairs.push({
+        originalFile: {
+          desiredFileName: 'aah.jpeg',
+          sn: '4435',
+          fileSizeInMegabytes: 0.1,
+          wif: 'placeholder-not-a-private-key'
+        },
+        sn: '4435',
+        cid: 'bafkreih7eeixbkyvabqdde4g5mdourjidxpsgf6bgz6f7ouxqr24stg6f4',
+        dataPinned: false
+      })
+
+      // Mock dependencies and force desired code path
+      sandbox.stub(uut.filePairMgmnt.axios, 'get').resolves({ data: { dataPinned: false } })
+
+      ctx.params = {
+        sn: '4435'
+      }
+
+      await uut.fileStatus(ctx)
+
+      assert.equal(ctx.body.success, true)
+      assert.notProperty(ctx.body.fileStatus.originalFile, 'wif')
+      assert.notInclude(JSON.stringify(ctx.body), 'wif')
+    })
+  })
+
+  describe('#onUploadCreate', () => {
+    it('should strip a wif from the tus metadata', async () => {
+      const upload = {
+        metadata: {
+          sn: '4435',
+          wif: 'placeholder-not-a-private-key',
+          filename: 'aah.jpeg'
+        }
+      }
+
+      await uut.onUploadCreate({}, {}, upload)
+
+      assert.notProperty(upload.metadata, 'wif')
+      assert.equal(upload.metadata.sn, '4435')
+      assert.equal(upload.metadata.filename, 'aah.jpeg')
+    })
+
+    it('should not throw if there is no metadata', async () => {
+      const res = { statusCode: 201 }
+
+      const result = await uut.onUploadCreate({}, res, {})
+
+      assert.equal(result, res)
+    })
   })
 
   describe('#tusEventHandler', () => {
-    it('should return true on successful upload', async () => {
+    it('should return true on successful upload without a wif', async () => {
       const upload = {
         id: 'ad369eb4032ec52b18f5eb253df0cdf2',
         size: 81527,
@@ -118,7 +178,6 @@ describe('#IPFS REST API', () => {
         metadata: {
           test: 'avatar',
           sn: '4435',
-          wif: 'L4jNPkakY9QYnw4dudX6JN3q2WAWGKZzrGcZm3JSGJvDaPspp77i',
           relativePath: 'null',
           name: 'aah.jpeg',
           type: 'image/jpeg',
@@ -136,6 +195,60 @@ describe('#IPFS REST API', () => {
       const result = await uut.tusEventHandler({}, {}, upload)
 
       assert.equal(result, true)
+
+      // No key material is passed on to the file-pair manager.
+      const fileObj = uut.filePairMgmnt.addFile.firstCall.args[0]
+      assert.notProperty(fileObj, 'wif')
+      assert.equal(fileObj.desiredFileName, 'aah.jpeg')
+    })
+
+    it('should scrub a persisted wif from the tus metadata file', async () => {
+      const upload = {
+        id: 'ad369eb4032ec52b18f5eb253df0cdf2',
+        metadata: {
+          sn: '4435',
+          filename: 'aah.jpeg'
+        }
+      }
+
+      // Simulate a tus metadata file written by an older version of this
+      // service, which persisted the uploader-supplied WIF.
+      const metaPath = `${filesDir}/${upload.id}.json`
+      uut.fs.mkdirSync(filesDir, { recursive: true })
+      uut.fs.writeFileSync(
+        metaPath,
+        JSON.stringify({
+          id: upload.id,
+          size: 81527,
+          offset: 81527,
+          metadata: {
+            sn: '4435',
+            wif: 'placeholder-not-a-private-key',
+            filename: 'aah.jpeg'
+          },
+          creation_date: '2024-01-10T14:48:03.209Z'
+        }, null, 2)
+      )
+
+      // Mock dependencies and force desired code path
+      sandbox.stub(uut.fs, 'renameSync').returns()
+      sandbox.stub(uut.fs, 'statSync').returns({ size: 100 })
+      sandbox.stub(uut.filePairMgmnt, 'addFile').returns()
+
+      try {
+        const result = await uut.tusEventHandler({}, {}, upload)
+
+        assert.equal(result, true)
+
+        const metaStr = uut.fs.readFileSync(metaPath, 'utf8')
+        assert.notInclude(metaStr, 'wif')
+
+        const meta = JSON.parse(metaStr)
+        assert.notProperty(meta.metadata, 'wif')
+        assert.equal(meta.metadata.filename, 'aah.jpeg')
+      } finally {
+        uut.fs.rmSync(metaPath, { force: true })
+      }
     })
 
     it('should catch, report, and throw errors', async () => {
