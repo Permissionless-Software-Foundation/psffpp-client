@@ -10,6 +10,14 @@ This is a [Koa](https://koajs.com/) back-end REST API service with an embedded [
 
 This repository is forked from [ipfs-service-provider](https://github.com/Permissionless-Software-Foundation/ipfs-service-provider).
 
+## Security note
+
+A raw WIF is no longer accepted in the tus `Upload-Metadata` header. It is stripped before the
+metadata is persisted, and scrubbed from any tus metadata JSON written by older versions, so
+`GET /files/status/:sn` never returns private key material. Pin claims are no longer created here
+(that flow required the uploader's WIF): use [ipfs-file-stager](https://github.com/Permissionless-Software-Foundation/ipfs-file-stager)
+and [explorer.psffpp.com](https://explorer.psffpp.com) to pin files with BCH instead.
+
 ## Requirements
 
 - node **^16.20.2**

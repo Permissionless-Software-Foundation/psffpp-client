@@ -39,6 +39,13 @@ class FilesController {
     this.fs = fs
     this.filePairMgmnt = new FilePairMgmnt(localConfig)
 
+    // Bind 'this' object to each subfunction.
+    this.addFile = this.addFile.bind(this)
+    this.fileStatus = this.fileStatus.bind(this)
+    this.tusEventHandler = this.tusEventHandler.bind(this)
+    this.onUploadCreate = this.onUploadCreate.bind(this)
+    this.scrubWifFromMetadata = this.scrubWifFromMetadata.bind(this)
+
     // Attach Tus file upload server
     const filePath = `${__dirname}../../../../files`
     this.tusServer = new Server({
@@ -51,13 +58,6 @@ class FilesController {
     })
 
     this.tusServer.on(EVENTS.POST_FINISH, this.tusEventHandler)
-
-    // Bind 'this' object to each subfunction.
-    this.addFile = this.addFile.bind(this)
-    this.fileStatus = this.fileStatus.bind(this)
-    this.tusEventHandler = this.tusEventHandler.bind(this)
-    this.onUploadCreate = this.onUploadCreate.bind(this)
-    this.scrubWifFromMetadata = this.scrubWifFromMetadata.bind(this)
 
     _this = this
   }
