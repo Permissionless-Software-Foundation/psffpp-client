@@ -3,12 +3,17 @@
 */
 
 // Global npm libraries
-import SlpWallet from 'minimal-slp-wallet'
 import fs from 'fs'
 import axios from 'axios'
 
 // Local libraries
 import config from '../../../../config/index.js'
+
+// Pin claims were previously funded and signed with the uploader's WIF, which
+// was passed in through the tus Upload-Metadata header. That key handling has
+// been removed for security (see README), so this service can no longer create
+// a pin claim. Callers get this error instead of a half-working claim.
+const PIN_CLAIM_REMOVED = 'WIF-based pin claims removed; use ipfs-file-stager + explorer.psffpp.com'
 
 class FilePairMgmnt {
   constructor (localConfig = {}) {
@@ -23,7 +28,6 @@ class FilePairMgmnt {
     this.axios = axios
     this.config = config
     this.fs = fs
-    this.SlpWallet = SlpWallet
 
     // State
     this.sn = 0
@@ -80,6 +84,12 @@ class FilePairMgmnt {
       }
       console.log('pairFound: ', pairFound)
 
+      if (!pairFound) return pairFound
+
+      // Never return uploader-supplied private key material. Older versions of
+      // this service stored the uploader's WIF and echoed it back here.
+      if (pairFound.originalFile) delete pairFound.originalFile.wif
+
       if (!pairFound.cid) return pairFound
 
       // Get the pin status from ipfs-file-pin-service
@@ -120,7 +130,9 @@ class FilePairMgmnt {
         throw new Error('File object input must contain a sn (serial number) property')
       }
 
-      // Create a new File Pair
+      // Create a new File Pair. Only the fields needed to track the upload are
+      // retained; any other uploader-supplied metadata (such as a wif) is
+      // dropped by the FilePair constructor.
       const thisPair = new FilePair(inObj)
       console.log('new file pair created: ', thisPair)
 
@@ -128,17 +140,17 @@ class FilePairMgmnt {
         throw new Error('File size is over 100 MB')
       }
 
-      thisPair.originalFile = inObj
-      thisPair.originalFile.isThumbnail = false
-      thisPair.originalFile.isOver1MB = false
-
       console.log('upload complete for this file pair: ', thisPair)
 
       let cid = null
       try {
         cid = await this.addFileToIpfs(thisPair)
       } catch (err) {
+        console.log(`File was not pinned: ${err.message}`)
         thisPair.dataPinned = false
+        // addFileToIpfs() records the CID on the pair before the (removed)
+        // pin-claim step, so keep it if it is available.
+        cid = thisPair.cid || null
       }
 
       thisPair.cid = cid
@@ -159,17 +171,12 @@ class FilePairMgmnt {
       console.log('file-pair-mgmnt.js/addFileToIpfs() ready to upload file')
       console.log('filePair: ', filePair)
 
-      const fileSizeInMegabytes = filePair.originalFile.fileSizeInMegabytes
-
       const path = `files/${filePair.originalFile.desiredFileName}`
-
-      const filename = filePair.originalFile.desiredFileName
 
       const readableStream = this.fs.createReadStream(path)
 
       const fileObj = {
         path,
-        // content: globSource(`/home/trout/work/psf/code/p2wdb-image-upload-backend/files/${filePair.originalFile.desiredFileName}`, { recursive: true})
         content: readableStream
       }
       // console.log('fileObj: ', fileObj)
@@ -185,18 +192,13 @@ class FilePairMgmnt {
       const cid = fileData.toString()
       console.log(`File added with CID: ${cid}`)
 
-      const wif = filePair.originalFile.wif
-
       filePair.cid = cid
 
-      console.log(`Ready to write CID ${cid} to blockchain for pinning.`)
-
-      // await this.pinCid({ cid, wif, filePair })
-
-      // Generate a pin claim on the blockchain.
-      await this.createPinClaim({ cid, wif, filename, fileSizeInMegabytes })
-
-      return cid
+      // The pin claim used to be generated here, signed with the uploader's
+      // WIF. That key handling has been removed (see README), so this service
+      // can no longer create a pin claim. Fail loudly rather than returning a
+      // file that looks like it is queued for pinning.
+      throw new Error(PIN_CLAIM_REMOVED)
     } catch (err) {
       console.error('Error in addFileToIpfs()')
 
@@ -204,110 +206,15 @@ class FilePairMgmnt {
     }
   }
 
-  // Create a Pin Claim on the blockchain. This will cause ipfs-file-pin-service
+  // Create a Pin Claim on the blockchain. This used to cause ipfs-file-pin-service
   // instances to download and pin the file.
-  async createPinClaim (inObj = {}) {
-    try {
-      const { cid, wif, filename, fileSizeInMegabytes } = inObj
-
-      // Initialize the wallet
-      const bchWallet = new this.SlpWallet(wif, { interface: 'consumer-api' })
-      await bchWallet.initialize()
-
-      // Get the cost in PSF tokens to store 1MB
-      const writePrice = await this.adapters.writePrice.getMcWritePrice()
-      console.log('writePrice: ', writePrice)
-
-      // Create a proof-of-burn (PoB) transaction
-      // const WRITE_PRICE = 0.08335233 // Cost in PSF tokens to pin 1MB
-      const PSF_TOKEN_ID = '38e97c5d7d3585a2cbf3f9580c82ca33985f9cb0845d4dcce220cb709f9538b0'
-
-      // Calculate the write cost
-      const dataCost = writePrice * fileSizeInMegabytes
-      const minCost = writePrice
-      let actualCost = minCost
-      if (dataCost > minCost) actualCost = dataCost
-      console.log(`Burning ${actualCost} PSF tokens for ${fileSizeInMegabytes} MB of data.`)
-
-      const pobTxid = await bchWallet.burnTokens(actualCost, PSF_TOKEN_ID)
-      console.log(`Proof-of-burn TX: ${pobTxid}`)
-
-      // Get info and libraries from the wallet.
-      const addr = bchWallet.walletInfo.address
-      const bchjs = bchWallet.bchjs
-
-      // Get a UTXO to spend to generate the pin claim TX.
-      let utxos = await bchWallet.getUtxos()
-      utxos = utxos.bchUtxos
-      const utxo = bchjs.Utxo.findBiggestUtxo(utxos)
-
-      // instance of transaction builder
-      const transactionBuilder = new bchjs.TransactionBuilder()
-
-      const originalAmount = utxo.value
-      const vout = utxo.tx_pos
-      const txid = utxo.tx_hash
-
-      // add input with txid and index of vout
-      transactionBuilder.addInput(txid, vout)
-
-      // TODO: Compute the 1 sat/byte fee.
-      const fee = 500
-
-      // BEGIN - Construction of OP_RETURN transaction.
-
-      // Add the OP_RETURN to the transaction.
-      const script = [
-        bchjs.Script.opcodes.OP_RETURN,
-        Buffer.from('00510000', 'hex'),
-        Buffer.from(pobTxid, 'hex'),
-        Buffer.from(cid),
-        Buffer.from(filename)
-      ]
-
-      // Compile the script array into a bitcoin-compliant hex encoded string.
-      const data = bchjs.Script.encode(script)
-
-      // Add the OP_RETURN output.
-      transactionBuilder.addOutput(data, 0)
-
-      // END - Construction of OP_RETURN transaction.
-
-      // Send the same amount - fee.
-      transactionBuilder.addOutput(addr, originalAmount - fee)
-
-      // Create an EC Key Pair from the user-supplied WIF.
-      const ecPair = bchjs.ECPair.fromWIF(wif)
-
-      // Sign the transaction with the HD node.
-      let redeemScript
-      transactionBuilder.sign(
-        0,
-        ecPair,
-        redeemScript,
-        transactionBuilder.hashTypes.SIGHASH_ALL,
-        originalAmount
-      )
-
-      // build tx
-      const tx = transactionBuilder.build()
-
-      // output rawhex
-      const hex = tx.toHex()
-      // console.log(`TX hex: ${hex}`);
-      // console.log(` `);
-
-      // Broadcast transation to the network
-      // const txidStr = await bchjs.RawTransactions.sendRawTransaction(hex)
-      const txidStr = await bchWallet.broadcast({ hex })
-      console.log(`Claim Transaction ID: ${txidStr}`)
-      console.log(`https://blockchair.com/bitcoin-cash/transaction/${txidStr}`)
-
-      return txidStr
-    } catch (err) {
-      console.error('Error in file-pair-mgmnt.js/createPinClaim()')
-      throw err
-    }
+  //
+  // @deprecated The claim was funded and signed with the uploader's WIF, which
+  // this service no longer accepts. The method is kept so that callers get a
+  // clear error instead of a half-working claim. Pin claims are now created by
+  // ipfs-file-stager, and pinning status can be checked at explorer.psffpp.com.
+  async createPinClaim () {
+    throw new Error(PIN_CLAIM_REMOVED)
   }
 }
 
@@ -334,11 +241,15 @@ class FilePair {
     //   this.thumbnailFile.isOver1MB = false
     //   if (fileSizeInMegabytes > 1) this.thumbnailFile.isOver1MB = true
     // } else {
-    this.originalFile = inObj
-    this.originalFile.isThumbnail = false
-
-    this.originalFile.isOver1MB = false
-    if (fileSizeInMegabytes > 100) this.originalFile.isOver1MB = true
+    // Only retain the fields needed to track the file. Copying the raw input
+    // object would retain uploader-supplied key material (e.g. a wif).
+    this.originalFile = {
+      desiredFileName,
+      sn,
+      fileSizeInMegabytes,
+      isThumbnail: false,
+      isOver1MB: fileSizeInMegabytes > 100
+    }
     // }
 
     this.sn = sn

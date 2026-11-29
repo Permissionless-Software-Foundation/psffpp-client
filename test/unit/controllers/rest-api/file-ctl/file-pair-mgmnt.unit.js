@@ -11,7 +11,6 @@ import cloneDeep from 'lodash.clonedeep'
 import { FilePairMgmnt, FilePair } from '../../../../../src/controllers/rest-api/file-ctl/file-pair-mgmnt.js'
 import adapters from '../../../mocks/adapters/index.js'
 import mockDataLib from '../../../mocks/controllers/file-pair-mock.js'
-import { MockBchWallet } from '../../../mocks/wallet.js'
 
 describe('#FilePairMgmnt', () => {
   let uut
@@ -64,6 +63,23 @@ describe('#FilePairMgmnt', () => {
       assert.equal(result, false)
     })
 
+    it('should never return a wif in the pair', async () => {
+      const sn = 77702
+      const pair = cloneDeep(mockData.filePair01)
+      // Simulate a pair created by an older version of this service, which
+      // retained the uploader-supplied WIF.
+      pair.originalFile.wif = 'placeholder-not-a-private-key'
+      uut.allPairs.push(pair)
+
+      // Mock dependencies and force desired code path
+      sandbox.stub(uut.axios, 'get').resolves({ data: mockData.pairQuery01 })
+
+      const result = await uut.getPair(sn)
+
+      assert.notProperty(result.originalFile, 'wif')
+      assert.notInclude(JSON.stringify(result), 'wif')
+    })
+
     it('should catch, report, and throw errors', async () => {
       try {
         const sn = 77702
@@ -86,12 +102,32 @@ describe('#FilePairMgmnt', () => {
       // Mock dependencies and force desired code path
       sandbox.stub(uut.fs, 'createReadStream').returns({})
       sandbox.stub(uut.adapters.ipfs.ipfs.fs, 'addFile').resolves('bafkreih7eeixbkyvabqdde4g5mdourjidxpsgf6bgz6f7ouxqr24stg6f4')
-      sandbox.stub(uut, 'createPinClaim').resolves()
 
       const result = await uut.addFile(mockData.addFileIn01)
       // console.log('result: ', result)
 
       assert.equal(result, true)
+
+      // The upload still completes, but the file is not pinned, because the
+      // WIF-based pin claim has been removed.
+      const pair = uut.allPairs[0]
+      assert.equal(pair.cid, 'bafkreih7eeixbkyvabqdde4g5mdourjidxpsgf6bgz6f7ouxqr24stg6f4')
+      assert.equal(pair.dataPinned, false)
+    })
+
+    it('should not retain a wif supplied with the upload', async () => {
+      // Mock dependencies and force desired code path
+      sandbox.stub(uut.fs, 'createReadStream').returns({})
+      sandbox.stub(uut.adapters.ipfs.ipfs.fs, 'addFile').resolves('bafkreih7eeixbkyvabqdde4g5mdourjidxpsgf6bgz6f7ouxqr24stg6f4')
+
+      const inObj = cloneDeep(mockData.addFileIn01)
+      inObj.wif = 'placeholder-not-a-private-key'
+
+      const result = await uut.addFile(inObj)
+
+      assert.equal(result, true)
+      assert.notProperty(uut.allPairs[0].originalFile, 'wif')
+      assert.notInclude(JSON.stringify(uut.allPairs[0]), 'wif')
     })
 
     it('should throw an error fileSizeInMegabytes property is not included', async () => {
@@ -138,15 +174,24 @@ describe('#FilePairMgmnt', () => {
   })
 
   describe('#addFileToIpfs', () => {
-    it('should add file to IPFS and return CID', async () => {
+    it('should add file to IPFS and record the CID', async () => {
       // Mock dependencies and force desired code path
       sandbox.stub(uut.fs, 'createReadStream').resolves({})
       sandbox.stub(uut.adapters.ipfs.ipfs.fs, 'addFile').resolves(mockData.filePair01.cid)
-      sandbox.stub(uut, 'createPinClaim').resolves()
 
-      const result = await uut.addFileToIpfs(mockData.filePair01)
+      const filePair = cloneDeep(mockData.filePair01)
 
-      assert.equal(result, mockData.filePair01.cid)
+      try {
+        await uut.addFileToIpfs(filePair)
+
+        assert.fail('Unexpected code path')
+      } catch (err) {
+        // Pin claims required the uploader's WIF, which is no longer accepted.
+        assert.include(err.message, 'WIF-based pin claims removed')
+        assert.include(err.message, 'ipfs-file-stager')
+      }
+
+      assert.equal(filePair.cid, mockData.filePair01.cid)
     })
 
     it('should catch, report, and throw errors', async () => {
@@ -165,33 +210,18 @@ describe('#FilePairMgmnt', () => {
   })
 
   describe('#createPinClaim', () => {
-    it('should publish a pin claim on the blockchain', async () => {
-      // Mock dependencies and force desired code path
-      uut.SlpWallet = MockBchWallet
-      sandbox.stub(uut.adapters.writePrice, 'getMcWritePrice').resolves(0.08335233)
-
-      const inObj = {
-        wif: 'L1qLNxN8QS3kPs8UZ5doJsVngP9Qh7dX9qZymSJeZAHX92RQXPkK',
-        cid: 'bafkreih7eeixbkyvabqdde4g5mdourjidxpsgf6bgz6f7ouxqr24stg6f4',
-        filename: 'test.txt'
-      }
-
-      const result = await uut.createPinClaim(inObj)
-      // console.log('result: ', result)
-
-      assert.equal(result, 'fake-txid')
-    })
-
-    it('should catch, report, and throw errors', async () => {
+    it('should throw a clear error, because WIF-based pin claims are removed', async () => {
       try {
-        uut.SlpWallet = class SlpWallet { constructor () { throw new Error('test error') }}
-
-        await uut.createPinClaim()
+        await uut.createPinClaim({
+          cid: 'bafkreih7eeixbkyvabqdde4g5mdourjidxpsgf6bgz6f7ouxqr24stg6f4',
+          filename: 'test.txt'
+        })
 
         assert.fail('Unexpected code path')
       } catch (err) {
-        // console.log('err.message: ', err.message)
-        assert.include(err.message, 'test error')
+        assert.include(err.message, 'WIF-based pin claims removed')
+        assert.include(err.message, 'ipfs-file-stager')
+        assert.include(err.message, 'explorer.psffpp.com')
       }
     })
   })
@@ -208,6 +238,19 @@ describe('#FilePairMgmnt', () => {
       // console.log('result: ', result)
 
       assert.property(result, 'originalFile')
+    })
+
+    it('should not retain uploader-supplied private key material', () => {
+      const inObj = {
+        fileSizeInMegabytes: 0.1,
+        desiredFileName: 'test.txt',
+        sn: 12345,
+        wif: 'placeholder-not-a-private-key'
+      }
+
+      const result = new FilePair(inObj)
+
+      assert.notProperty(result.originalFile, 'wif')
     })
 
     it('should throw an error if fileSizeInMegabytes is not specified', () => {

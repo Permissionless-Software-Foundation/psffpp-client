@@ -7,7 +7,6 @@ const filePair01 = {
     desiredFileName: '5xji2na4jmodt1sf7ywo--1--79rqt.jpg',
     sn: '77702',
     fileSizeInMegabytes: 0.038466453552246094,
-    wif: 'L4jNPkakY9QYnw4dudX6JN3q2WAWGKZzrGcZm3JSGJvDaPspp77i',
     isThumbnail: false,
     isOver1MB: false
   },
@@ -33,8 +32,7 @@ const pairQuery01 = {
 const addFileIn01 = {
   desiredFileName: '5xji2na4jmodt1sf7ywo--1--79rqt.jpg',
   sn: '77702',
-  fileSizeInMegabytes: 0.038466453552246094,
-  wif: 'L4jNPkakY9QYnw4dudX6JN3q2WAWGKZzrGcZm3JSGJvDaPspp77i'
+  fileSizeInMegabytes: 0.038466453552246094
 }
 
 export default {
