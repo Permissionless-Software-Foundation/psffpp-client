@@ -1,5 +1,19 @@
 # psffpp-client
 
+> ## ⚠ DEPRECATED (2026-11-29)
+>
+> This repository is **deprecated and archived** by decision of the PSF (2026-11-29). It has no
+> live consumers and had no BCH-only (M4) code path. The pin-payment + pinning stack it paired
+> with has moved on:
+> - Server/quoting/claims: **ipfs-file-stager** (PS010 v2.0.0 Phase 1, BCH payments)
+> - Front end / pin-claim UX: **explorer.psffpp.com** (BCH-only)
+>
+> **Security note:** older versions of this code accepted a raw WIF via the tus `Upload-Metadata`
+> header, persisted it to disk in `<id>.json` tus metadata, and echoed it back through
+> `GET /files/status/:sn`. This is a private-key exposure. **Any key material ever sent to this
+> service — and any WIF-looking fixture in this repo (e.g. `test/unit/mocks/wallet.js`) — must be
+> treated as compromised.** Do not reuse private keys that appear in this repository.
+
 [![js-standard-style](https://img.shields.io/badge/code%20style-standard-brightgreen.svg)](http://standardjs.com) [![semantic-release](https://img.shields.io/badge/%20%20%F0%9F%93%A6%F0%9F%9A%80-semantic--release-e10079.svg)](https://github.com/semantic-release/semantic-release)
 
 ## Overview
